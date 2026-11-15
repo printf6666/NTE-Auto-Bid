@@ -9,7 +9,7 @@ class State:
         self.cycle = 1            # 当前是第几局
         self.current_round = None  # 本局已处理到的回合（None=未开始）
         self.estimate = None       # 最近一次读到的估价
-        self.high_i = None         # 估价>500万触发的回合，本局永久生效
+        self.high_i = None         # 估价>800万触发的回合，本局永久生效
         self.high_bonus = 0        # 高价公式累计随机加价（每回合 +randint(min,max) 万）
         self.high_draws = 0        # 高价公式已抽取加价的回合数
         self.instrument_used = False

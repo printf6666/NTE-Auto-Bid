@@ -2,9 +2,10 @@
 """出价计算：常规公式 / 高价公式 / 向上取整到万"""
 import random
 
-# 估价超过该值即视为「大红」，本局改用高价公式。
-# 所有大红最低为 512 万（超级存储盘），故取 512 万为分界，不可配置。
-HIGH_THRESHOLD = 5120000
+# 估价严格超过该值即视为「值得一口价斩杀的大红」，本局改用高价公式。
+# 取 800 万为分界：最低价的超级存储盘仅 512 万，用 high_base（默认 812 万）
+# 秒杀反而亏本；自翠刃 899 万起才划算，故把 512~800 万留给常规公式。不可配置。
+HIGH_THRESHOLD = 8000000
 
 # 出价超过该值时游戏会弹出「本次出价过高是否继续」，固定 200 万，不可配置。
 CONFIRM_POPUP_THRESHOLD = 2000000
@@ -17,7 +18,7 @@ def ceil_to_wan(value):
 def compute_bid(round_number, estimate, high_i, bid_config, bonus=None, high_bonus=None):
     """计算回合出价（已向上取整到万）。
 
-    high_i 非空（本局任一回合估价>500万后永久生效）:
+    high_i 非空（本局任一回合估价>800万后永久生效）:
         high_base + high_bonus（scenes 每回合随机加 high_step_min~max 万累计传入，
         保证回合间涨幅恰为一次抽样；high_bonus=None 时按每步 randint 回退，min=max 即固定步长）
     否则:

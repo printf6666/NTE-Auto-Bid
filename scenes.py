@@ -14,13 +14,19 @@ worker 不为空时（GUI 运行）：除日志外还会上报阶段/回合/结�
 可中断的暂停点。
 
 mode：normal 普通模式 | giant 巨物模式（第2回合用特殊鉴定仪器再读一次估价，
->512万则本局切换高价公式）| supreme 至尊模式（第2回合用九格均价仪器，坐标同超级
+>800万则本局切换高价公式）| supreme 至尊模式（第2回合用九格均价仪器，坐标同超级
 鉴定仪器，用后等 avg_wait 秒在 regions.avg_check 读九格均价，严格>30万则本局切换
 高价公式；第3回合用至尊鉴定仪器，坐标同特殊鉴定仪器）。
+
+出价序列：点 actions.出价 打开出价面板 → 面板内立即 OCR 读估价（仅第1/3/5回合，
+巨物模式第2回合用特殊仪器后同样要读）→ 算价 → 点数字/数字万 → 点确认出价
+（>200万再点「出价过高继续」）。
 """
 import logging
+import os
 import random
 import re
+import sys
 import time
 
 import bid as bid_mod
@@ -29,6 +35,8 @@ log = logging.getLogger("yihuan")
 
 _ROUND_RE = re.compile(r"第\s*([0-9])")
 _ESTIMATE_RE = re.compile(r"[^0-9]")
+# 九格/二格均价句子：容忍「为」被 OCR 认错，只认「价值」后紧邻的数字串
+_AVG_VALUE_RE = re.compile(r"价值[^0-9]{0,3}([0-9,，。]+)")
 
 
 def parse_round(text):
@@ -40,6 +48,18 @@ def parse_round(text):
 def parse_estimate(text):
     """估价区域文本 → 整数（去除千分位逗号等非数字字符）"""
     digits = _ESTIMATE_RE.sub("", text or "")
+    if not digits or len(digits) > 9:
+        return None
+    return int(digits)
+
+
+def parse_avg_value(text):
+    """从均价句子提取数值：定位「价值为」再取其后数字，避免区域里
+    邻居卡片（如「随机展示6件藏品」）的数字混入计算。"""
+    match = _AVG_VALUE_RE.search(text or "")
+    if not match:
+        return None
+    digits = _ESTIMATE_RE.sub("", match.group(1))
     if not digits or len(digits) > 9:
         return None
     return int(digits)
@@ -110,20 +130,25 @@ class Flow:
                     time.sleep(delay)
         return False
 
-    def read_number(self, region, label, changed_from=None):
+    def read_number(self, region, label, changed_from=None, force_upscale=False,
+                    save_miss=None, parser=parse_estimate):
         """识别区域文本并解析为整数（带重试），label 用于日志。
 
         changed_from 非空时：读到与该值相同的结果视为画面尚未变化（第3回合角色
         技能会变更估价），继续重试直到值不同；重试用尽返回最后读到的值（回退）。
+        force_upscale：无视高度阈值强制放大（小字区域识别不稳时用）。
+        save_miss：全部失败后把最后一张截图存到 logs/ 供排查（传文件名前缀）。
+        parser：文本 → 数值的解析函数（均价区域用 parse_avg_value 容忍干扰文本）。
         """
         times = int(self.loop.get("estimate_retry_times", 5))
         delay = float(self.loop.get("estimate_retry_delay", 1.0))
         last = None
+        last_image = None
         for attempt in range(1, times + 1):
             self.checkpoint()
             image = self.capturer.grab_region(region)
-            text = self.ocr.read(image)
-            value = parse_estimate(text)
+            text = self.ocr.read(image, force_upscale=force_upscale)
+            value = parser(text)
             if value is not None:
                 if changed_from is None or value != changed_from:
                     log.info("[%s] 识别 %r → %d（第 %d/%d 次）", label, text, value, attempt, times)
@@ -133,6 +158,7 @@ class Flow:
                          label, text, value, attempt, times)
             else:
                 log.info("[%s] 识别失败 %r（第 %d/%d 次）", label, text, attempt, times)
+            last_image = image
             if attempt < times:
                 if self.runner.dry_run:
                     continue
@@ -142,7 +168,34 @@ class Flow:
                     time.sleep(delay)
         if changed_from is not None and last is not None:
             log.info("[%s] 未见估价变化，按最后读数 %d 继续", label, last)
+        if save_miss and last_image is not None:
+            self._save_miss_image(save_miss, last_image)
         return last
+
+    def _save_miss_image(self, name, image):
+        """识别失败时把识别框截图存到 logs/。cv2.imwrite 在 Windows 上写不了
+        含中文的路径（静默失败返回 False），必须 imencode 后用 numpy tofile 落盘。"""
+        try:
+            import cv2
+            directory = self._log_dir()
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, f"{name}_{time.strftime('%H%M%S')}.png")
+            ok, encoded = cv2.imencode(".png", image)
+            if ok and encoded.tofile(str(path)):
+                log.info("[%s] 已保存失败截图：%s", name, path)
+            else:
+                log.info("[%s] 失败截图写入磁盘失败", name)
+        except Exception as error:  # noqa: BLE001
+            log.info("[%s] 保存失败截图出错：%s", name, error)
+
+    @staticmethod
+    def _log_dir():
+        """logs 目录：源码运行在脚本目录，打包运行在 exe 目录（与 log_store 一致）"""
+        if getattr(sys, "frozen", False):
+            base = os.path.dirname(sys.executable)
+        else:
+            base = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base, "logs")
 
     def read_estimate(self):
         return self.read_number(self.regions["estimate"], "估价")
@@ -249,28 +302,8 @@ class Flow:
         # 模式专属回合动作（巨物/至尊的第2/3回合道具与检查）；返回 False 表示已进结算
         if not self.apply_mode_round(round_number):
             return
-        # 第1/3/5回合读取当前估价
-        if round_number in (1, 3, 5):
-            if round_number == 3 and state.estimate is not None:
-                # 第3回合角色技能展示八件藏品、估价必定变化：读到与上回合相同的值
-                # 视为技能未生效，间隔重读直到值变化（重试间隔即等待时间）
-                value = self.read_number(self.regions["estimate"], "估价",
-                                         changed_from=state.estimate)
-            else:
-                value = self.read_estimate()
-            if value is not None:
-                state.estimate = value
-                if value > bid_mod.HIGH_THRESHOLD and state.high_i is None:
-                    state.high_i = round_number
-                    log.info("[高价] 第 %d 回合估价 %d > %d，高价公式本局永久生效",
-                             round_number, value, bid_mod.HIGH_THRESHOLD)
-        self.checkpoint()
-        bid_value = self.compute_bid(round_number)
-        if bid_value is None:
-            log.info("[出价] 第 %d 回合无有效估价，本回合不出价", round_number)
-            return
-        self.report("on_bid", round_number, bid_value, state)
-        self.submit_bid(round_number, bid_value)
+        # 点出价按钮打开面板 → 面板内读估价 → 输数字 → 确认出价
+        self.submit_bid(round_number)
 
     # ---------- 模式专属回合动作 ----------
     def apply_mode_round(self, round_number):
@@ -298,19 +331,12 @@ class Flow:
         return True
 
     def _giant_round(self, round_number):
-        """巨物：第2回合用特殊鉴定仪器展示所占格数最多的藏品，再读一次估价"""
+        """巨物：第2回合用特殊鉴定仪器展示所占格数最多的藏品。
+
+        展示后的新估价在出价面板打开时统一读取（_should_read_estimate 已含本回合）。
+        """
         self._use_item("使用特殊仪器", "巨物模式：使用特殊鉴定仪器", "item_wait", 10.0)
-        if not self._skip_or_alive():
-            return False
-        state = self.state
-        value = self.read_estimate()
-        if value is not None:
-            state.estimate = value
-            if value > bid_mod.HIGH_THRESHOLD and state.high_i is None:
-                state.high_i = round_number
-                log.info("[高价] 第 %d 回合估价 %d > %d，高价公式本局永久生效",
-                         round_number, value, bid_mod.HIGH_THRESHOLD)
-        return True
+        return self._skip_or_alive()
 
     def _avg_price_round(self, round_number, action_key, label, price_label):
         """均价类仪器回合（坐标同超级鉴定仪器）：用后等 avg_wait 秒读 avg_check 均价，
@@ -321,7 +347,8 @@ class Flow:
         region = self.regions.get("avg_check")
         if not region:
             self.runner.fail("config.regions.avg_check 坐标缺失")
-        value = self.read_number(region, price_label)
+        value = self.read_number(region, price_label, force_upscale=True,
+                                 save_miss="九格均价", parser=parse_avg_value)
         if value is None:
             log.info("[%s] %s识别失败，保持常规公式", label, price_label)
             return True
@@ -366,7 +393,7 @@ class Flow:
                 estimate = fake
             else:
                 return None
-        # 估价≤500万：每轮加价随机 bonus_wan_min~max 万，累计入 bid_bonus（防止固定加价被看穿）
+        # 估价≤800万：每轮加价随机 bonus_wan_min~max 万，累计入 bid_bonus（防止固定加价被看穿）
         lo = int(self.bid_config.get("bonus_wan_min", 1))
         hi = int(self.bid_config.get("bonus_wan_max", 5))
         increment = random.randint(lo, hi) * 10000
@@ -376,12 +403,69 @@ class Flow:
         return bid_mod.compute_bid(round_number, estimate, None, self.bid_config,
                                    bonus=state.bid_bonus)
 
-    def submit_bid(self, round_number, bid_value):
+    def _should_read_estimate(self, round_number):
+        """哪些回合要在出价面板打开后读估价。
+
+        估价只在第 1/3/5 回合变化（第3回合角色技能换藏品）；
+        巨物模式第2回合用特殊仪器展示后估价也会变，同样要读。
+        """
+        if round_number in (1, 3, 5):
+            return True
+        return self.mode == "giant" and round_number == 2
+
+    def read_estimate_in_panel(self, round_number):
+        """出价面板打开后立即读估价，> 800 万则本局切换高价公式。
+
+        第3回合角色技能展示八件藏品、估价必定变化：读到与上回合相同的值视为
+        技能未生效，间隔重读直到值变化（重试间隔即等待时间）。
+        识别失败时沿用上回合估价——面板已经打开，不能当没这回事；
+        第1回合没有上回合估价，按 bid.first_round_fallback（默认 71 万）兜底出价。
+        """
+        state = self.state
+        changed_from = state.estimate if (round_number == 3 and state.estimate is not None) else None
+        value = self.read_number(self.regions["estimate"], "估价", changed_from=changed_from)
+        if value is None:
+            if state.estimate is not None:
+                log.info("[估价] 第 %d 回合识别失败，沿用上回合估价 %d", round_number, state.estimate)
+                return
+            if round_number == 1:
+                # 第1回合没有上回合估价可沿用：按配置兜底，避免整局第一次出价就空过
+                fallback = int(self.bid_config.get("first_round_fallback", 710000) or 0)
+                if fallback > 0:
+                    state.estimate = fallback
+                    log.info("[估价] 第 1 回合识别失败，按兜底估价 %d 继续出价", fallback)
+                else:
+                    log.info("[估价] 第 1 回合识别失败，且兜底估价已关闭（first_round_fallback=0）")
+                return
+            log.info("[估价] 第 %d 回合识别失败，且没有上回合估价可用", round_number)
+            return
+        state.estimate = value
+        if value > bid_mod.HIGH_THRESHOLD and state.high_i is None:
+            state.high_i = round_number
+            log.info("[高价] 第 %d 回合估价 %d > %d，高价公式本局永久生效",
+                     round_number, value, bid_mod.HIGH_THRESHOLD)
+
+    def submit_bid(self, round_number):
+        """点出价按钮 → 面板内读估价 → 输数字 → 确认出价（>200万再点继续）"""
+        state = self.state
+        open_steps = list(self.actions.get("出价") or [])
+        if not open_steps:
+            self.runner.fail("config.actions.出价 坐标缺失")
+        log.info("[出价] 第 %d 回合点击出价按钮，打开出价面板", round_number)
+        self.runner.run(f"第{round_number}回合打开出价", open_steps)
+        self.checkpoint()
+        if self._should_read_estimate(round_number):
+            self.read_estimate_in_panel(round_number)
+        self.checkpoint()
+        bid_value = self.compute_bid(round_number)
+        if bid_value is None:
+            log.info("[出价] 第 %d 回合无有效估价，本回合不出价（面板已打开，下回合重新点）",
+                     round_number)
+            return
+        self.report("on_bid", round_number, bid_value, state)
         digits = bid_mod.bid_digits(bid_value)
         log.info("[出价] 第 %d 回合 出价 %d → 输入 %s 万", round_number, bid_value, digits)
-        steps = list(self.actions.get("出价") or [])
-        if not steps:
-            self.runner.fail("config.actions.出价 坐标缺失")
+        steps = []
         for digit in digits:
             group = self.actions.get(f"数字{digit}")
             if not group:

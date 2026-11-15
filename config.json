@@ -11,12 +11,12 @@
   },
   "loop": {
     "interval": 1.0,
-    "startup_wait": 3.0,
-    "cooldown_wait": 18.0,
-    "round_wait": 3.0,
+    "startup_wait": 5.0,
+    "cooldown_wait": 20.0,
+    "round_wait": 1.0,
     "item_wait": 1.0,
     "sell_wait": 1.0,
-    "action_gap": 0.5,
+    "action_gap": 0.3,
     "auction_entry_timeout": 120.0,
     "auction_entry_retries": 3,
     "estimate_retry_times": 5,
@@ -69,11 +69,11 @@
     "avg_check": [
       [
         1021,
-        1146
+        1000
       ],
       [
-        1560,
-        1186
+        1600,
+        1210
       ]
     ]
   },
@@ -123,21 +123,21 @@
         1505
       ],
       {
-        "wait": 1.0
+        "wait": 0.5
       },
       [
         528,
         1015
       ],
       {
-        "wait": 1.0
+        "wait": 0.5
       },
       [
         520,
         1370
       ],
       {
-        "wait": 1.0
+        "wait": 0.5
       }
     ],
     "使用特殊仪器": [
@@ -146,21 +146,14 @@
         1505
       ],
       {
-        "wait": 1.0
-      },
-      [
-        530,
-        485
-      ],
-      {
-        "wait": 1.0
+        "wait": 0.5
       },
       [
         520,
         1370
       ],
       {
-        "wait": 1.0
+        "wait": 0.5
       }
     ],
     "出价": [
@@ -297,11 +290,12 @@
     "multiplier": 1.1,
     "bonus_wan_min": 1,
     "bonus_wan_max": 5,
-    "high_base": 8530000,
+    "high_base": 8120000,
     "high_step_min": 4620000,
     "high_step_max": 4970000,
     "avg_switch_threshold": 300000,
-    "sell_red_threshold": 5120000,
+    "sell_red_threshold": 8000000,
+    "first_round_fallback": 710000,
     "fake_estimate": 0
   },
   "ocr": {
