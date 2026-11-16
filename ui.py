@@ -204,13 +204,15 @@ class TaskCard(QFrame):
 
         self.mode_cards = {}
         self._mode = "normal"
+        from bid import HIGH_THRESHOLD
+        high_wan = HIGH_THRESHOLD // 10000
         specs = [
             ("normal", "普通模式", "flag",
-             "第一回合使用超级鉴定仪器随机展示 6 件藏品, 估价 > 512万则本局切换高价公式。", True),
+             f"第一回合使用超级鉴定仪器随机展示 6 件藏品, 估价 > {high_wan}万则本局切换高价公式。", True),
             ("giant", "巨物模式", "target",
              "第一回合使用超级鉴定仪器展示 6 件藏品，"
              "第二回合使用特殊鉴定仪器展示所占格数最多的一件藏品，"
-             "估价 > 512万则本局切换高价公式。", True),
+             f"估价 > {high_wan}万则本局切换高价公式。", True),
             ("supreme", "至尊模式", "shield",
              "第一回合使用超级鉴定仪器展示 6 件藏品，"
              "第二回合使用九格均价仪器显示九格藏品的平均价值，"
