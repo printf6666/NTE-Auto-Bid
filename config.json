@@ -295,7 +295,7 @@
     "high_step_max": 4970000,
     "avg_switch_threshold": 300000,
     "sell_red_threshold": 8000000,
-    "first_round_fallback": 710000,
+    "low_base": 300000,
     "fake_estimate": 0
   },
   "ocr": {

@@ -16,6 +16,7 @@
 └──────────────────────────────────────────────┴──────────────────┘
 """
 import os
+import sys
 import time
 
 from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
@@ -407,6 +408,17 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 构建
     @staticmethod
     def _app_icon():
+        """窗口/任务栏图标：优先用 app.ico，缺失时回退到手绘方块"""
+        here = os.path.dirname(os.path.abspath(__file__))
+        candidates = [os.path.join(here, "app.ico")]
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            candidates.append(os.path.join(meipass, "app.ico"))
+        for path in candidates:
+            if os.path.exists(path):
+                ico = QIcon(path)
+                if not ico.isNull():
+                    return ico
         pixmap = QPixmap(32, 32)
         pixmap.fill(Qt.transparent)
         painter = QPainter()

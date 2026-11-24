@@ -21,6 +21,12 @@ mode：normal 普通模式 | giant 巨物模式（第2回合用特殊鉴定仪�
 出价序列：点 actions.出价 打开出价面板 → 面板内立即 OCR 读估价（仅第1/3/5回合，
 巨物模式第2回合用特殊仪器后同样要读）→ 算价 → 点数字/数字万 → 点确认出价
 （>200万再点「出价过高继续」）。
+
+出价口径（config.bid）：
+  估价 ≤ low_base（默认30万）或完全读不出来 → low_base + 每轮 randint(1,5) 万累计
+  估价 > low_base                            → 估价 × multiplier + 同一份累计加价
+  估价 > 800万                               → 本局切高价公式（high_base + 每回合随机加价）
+累计加价两种口径共用，保证回合间出价单调递增。
 """
 import logging
 import os
@@ -391,15 +397,29 @@ class Flow:
             if fake > 0:
                 log.info("[出价] 估价缺失，使用 fake_estimate=%d 验证公式", fake)
                 estimate = fake
-            else:
-                return None
-        # 估价≤800万：每轮加价随机 bonus_wan_min~max 万，累计入 bid_bonus（防止固定加价被看穿）
+        # 每轮随机加价 bonus_wan_min~max 万并累计（防止固定加价被看穿）；
+        # 低价分支与乘倍数分支共用同一份累计值，保证回合间出价单调递增
         lo = int(self.bid_config.get("bonus_wan_min", 1))
         hi = int(self.bid_config.get("bonus_wan_max", 5))
         increment = random.randint(lo, hi) * 10000
         state.bid_bonus += increment
-        log.info("[出价] 本轮随机加价 %d 万，累计加价 %d（估价 %d）",
-                 increment // 10000, state.bid_bonus // 10000, estimate)
+        # 估价过低或读不出来：以 low_base（默认 30 万）为基数继续加价，
+        # 不乘倍数——低价藏品乘 1.1 只有十几万，容易被对手随手压过
+        low_base = int(self.bid_config.get("low_base", 300000) or 0)
+        if low_base > 0 and (estimate is None or estimate <= low_base):
+            value = int(bid_mod.ceil_to_wan(low_base + state.bid_bonus))
+            log.info("[出价] 第 %d 回合估价%s，按低价基数 %d 万 + 本轮 %d 万（累计 %d 万）= %d",
+                     round_number,
+                     "读不出" if estimate is None else " %d 过低" % estimate,
+                     low_base // 10000, increment // 10000,
+                     state.bid_bonus // 10000, value)
+            return value
+        if estimate is None:
+            log.info("[出价] 第 %d 回合无估价且低价基数已关闭（low_base=0），本回合不出价",
+                     round_number)
+            return None
+        log.info("[出价] 第 %d 回合估价 %d，本轮随机加价 %d 万，累计加价 %d 万",
+                 round_number, estimate, increment // 10000, state.bid_bonus // 10000)
         return bid_mod.compute_bid(round_number, estimate, None, self.bid_config,
                                    bonus=state.bid_bonus)
 
@@ -419,7 +439,8 @@ class Flow:
         第3回合角色技能展示八件藏品、估价必定变化：读到与上回合相同的值视为
         技能未生效，间隔重读直到值变化（重试间隔即等待时间）。
         识别失败时沿用上回合估价——面板已经打开，不能当没这回事；
-        第1回合没有上回合估价，按 bid.first_round_fallback（默认 71 万）兜底出价。
+        连上回合估价都没有（只可能是第 1 回合）时保持 None，由 compute_bid
+        按 bid.low_base（默认 30 万）加价出价，不会空过。
         """
         state = self.state
         changed_from = state.estimate if (round_number == 3 and state.estimate is not None) else None
@@ -427,17 +448,8 @@ class Flow:
         if value is None:
             if state.estimate is not None:
                 log.info("[估价] 第 %d 回合识别失败，沿用上回合估价 %d", round_number, state.estimate)
-                return
-            if round_number == 1:
-                # 第1回合没有上回合估价可沿用：按配置兜底，避免整局第一次出价就空过
-                fallback = int(self.bid_config.get("first_round_fallback", 710000) or 0)
-                if fallback > 0:
-                    state.estimate = fallback
-                    log.info("[估价] 第 1 回合识别失败，按兜底估价 %d 继续出价", fallback)
-                else:
-                    log.info("[估价] 第 1 回合识别失败，且兜底估价已关闭（first_round_fallback=0）")
-                return
-            log.info("[估价] 第 %d 回合识别失败，且没有上回合估价可用", round_number)
+            else:
+                log.info("[估价] 第 %d 回合识别失败且没有上回合估价，按低价基数出价", round_number)
             return
         state.estimate = value
         if value > bid_mod.HIGH_THRESHOLD and state.high_i is None:

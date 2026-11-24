@@ -52,7 +52,8 @@ if os.path.exists(python3_dll):
     binaries.append((python3_dll, "."))
 
 # rapidocr 的 onnx 模型、config.yaml 必须按原包结构一起带上
-datas = [("config.json", ".")]
+# app.ico 同时用于 exe 图标和运行时窗口图标（ui._app_icon 从 _MEIPASS 读）
+datas = [("config.json", "."), ("app.ico", ".")]
 datas += collect_data_files("rapidocr", include_py_files=False)
 
 binaries += collect_dynamic_libs("onnxruntime")
