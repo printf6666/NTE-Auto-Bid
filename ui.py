@@ -33,6 +33,53 @@ from log_panel import LogPanel
 APP_TITLE = "挂机任务 · 异环自动竞拍"
 
 
+class SettingsHost(QWidget):
+    """参数配置页宿主：真正的 SettingsPage 等到窗口上屏后才构建
+
+    设置页里有十几个 QLineEdit 子类（NumberField/FloatField），首次给它们写值
+    会触发 Qt 一次性的字体/排版初始化，实测要 0.25s 左右。设置页默认是隐藏的
+    第二个标签页，把这段开销挪到首帧之后，窗口能明显更快弹出来。
+    """
+
+    saved = pyqtSignal()
+    reset_requested = pyqtSignal()
+    rate_changed = pyqtSignal(float)
+    option_toggled = pyqtSignal()
+
+    def __init__(self, holder, parent=None):
+        super().__init__(parent)
+        self.holder = holder
+        self.page = None
+        self._capture = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+    def ensure(self):
+        """按需构建（可重复调用）"""
+        if self.page is None:
+            page = SettingsPage(self.holder)
+            self.layout().addWidget(page)
+            page.saved.connect(self.saved)
+            page.reset_requested.connect(self.reset_requested)
+            page.rate_changed.connect(self.rate_changed)
+            page.dry_run_box.toggled.connect(lambda *_: self.option_toggled.emit())
+            page.step_box.toggled.connect(lambda *_: self.option_toggled.emit())
+            self.page = page
+            if self._capture is not None:
+                page.set_capture_count(*self._capture)
+        return self.page
+
+    # ---------------- 对外的轻量接口（未构建时先记账，构建后补上）
+    def set_capture_count(self, count, caption):
+        self._capture = (count, caption)
+        if self.page is not None:
+            self.page.set_capture_count(count, caption)
+
+    def load_values(self):
+        if self.page is not None:
+            self.page.load_values()
+
+
 class ModeCard(QFrame):
     """模式选择卡片：可选中 / 禁用两种状态"""
 
@@ -384,11 +431,28 @@ class MainWindow(QMainWindow):
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(1000)
         self._tick_timer.timeout.connect(self._on_tick)
-        self._restore_logs()
+        self._init_log_store()
         self._sync_from_config()
 
-    def _restore_logs(self):
-        """把磁盘上的历史日志回填到面板，接着上次继续"""
+    def defer_init(self):
+        """窗口上屏后才做的收尾工作（由 app.py 在 show() 之后调用）
+
+        - 回填历史日志：要把最多 2000 条记录逐条渲染进 QTextBrowser，
+          日志多的时候能吃掉几百毫秒，放在首帧之后做，窗口先出来
+        - 构建参数配置页：默认隐藏的标签页，没必要卡在启动路径上
+        """
+        QTimer.singleShot(0, self._restore_logs)
+        QTimer.singleShot(600, self._ensure_settings)
+
+    def _ensure_settings(self):
+        self.settings.ensure()
+
+    def _on_tab_changed(self, index):
+        if index == 1:  # 参数配置页：第一次点开时再建
+            self.settings.ensure()
+
+    def _init_log_store(self):
+        """建日志后端（很轻：只建目录、清理过期文件），保证首条日志就能落盘"""
         try:
             from log_store import LogStore
             self.log_store = LogStore(self.holder.base_dir)
@@ -396,6 +460,11 @@ class MainWindow(QMainWindow):
             self.log_store = None
             return
         self.log_panel.store = self.log_store
+
+    def _restore_logs(self):
+        """把磁盘上的历史日志回填到面板，接着上次继续"""
+        if getattr(self, "log_store", None) is None:
+            return
         records = self.log_store.recent()
         if records:
             self.log_panel.restore(records)
@@ -447,9 +516,10 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        self.settings = SettingsPage(self.holder)
+        self.settings = SettingsHost(self.holder)
         self.tabs.addTab(self._build_task_tab(), "挂机任务")
         self.tabs.addTab(self.settings, "参数配置")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         left_layout.addWidget(self.tabs)
         self.splitter.addWidget(left)
 
@@ -482,8 +552,7 @@ class MainWindow(QMainWindow):
         self.settings.saved.connect(self._on_settings_changed)
         self.settings.reset_requested.connect(self._on_reset_settings)
         self.settings.rate_changed.connect(lambda *_: None)
-        self.settings.dry_run_box.toggled.connect(self._sync_from_config)
-        self.settings.step_box.toggled.connect(self._sync_from_config)
+        self.settings.option_toggled.connect(self._sync_from_config)
         self.log_panel.collapsed_changed.connect(self._on_log_collapsed)
 
     def _on_log_collapsed(self, collapsed):

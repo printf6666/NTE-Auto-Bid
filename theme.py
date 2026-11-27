@@ -313,6 +313,10 @@ def qcolor(key):
     return QColor(str(COLORS[key]))
 
 
+# 图标缓存：同一 (名称, 颜色, 尺寸) 只光栅化一次
+_ICON_CACHE = {}
+
+
 def _svg(name, color, width=1.8):
     paths = _PATHS.get(name, [])
     body = "".join(f'<path d="{d}" fill="none"/>' for d in paths)
@@ -324,8 +328,11 @@ def _svg(name, color, width=1.8):
 
 
 def icon(name, color=None, size=16):
-    """生成指定颜色的线性图标"""
-    color = str(color or COLORS["text"])
+    """生成指定颜色的线性图标（按 名称/颜色/尺寸 缓存，避免重复光栅化 SVG）"""
+    key = (name, str(color or COLORS["text"]), int(size))
+    cached = _ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
     renderer = QSvgRenderer(QByteArray(_svg(name, color).encode("utf-8")))
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.transparent)
@@ -333,7 +340,10 @@ def icon(name, color=None, size=16):
     painter.setRenderHint(QPainter.Antialiasing, True)
     renderer.render(painter, QRectF(0, 0, size, size))
     painter.end()
-    return QIcon(pixmap)
+    result = QIcon(pixmap)
+    if len(_ICON_CACHE) < 512:
+        _ICON_CACHE[key] = result
+    return result
 
 
 def avatar(text, size=36, bg="#00a870", fg="#ffffff"):

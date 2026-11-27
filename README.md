@@ -36,6 +36,7 @@
 - 首次运行会在 exe 同目录自动生成 `config.json`（可从内置副本释放），按需修改后重启生效
 - 统计写到 `stats.json`，日志写到 `logs/YYYY-MM-DD.log`，都在 exe 同目录
 - 整个目录要一起复制（`_internal` 不能少），可以打包成 zip 分发
+- 界面就绪后日志第一行会打印 `[界面] 准备就绪（启动 0.35s…）`，这个数字是从进程创建到窗口上屏的耗时，觉得慢可以直接看它来定位（数字小说明时间花在了系统层面，比如杀软扫描）
 
 ### 方式二：源码运行
 
@@ -61,6 +62,17 @@ pyinstaller build.spec --noconfirm --clean
 ```bash
 BUILD_CONSOLE=1 pyinstaller build.spec --noconfirm --clean
 ```
+
+#### 启动速度是怎么优化的
+
+启动路径上做了这几件事，冷启动从 1.2s 左右降到 0.7s 上下（本机 SSD 实测）：
+
+1. **exe 清单里写死 `requireAdministrator`**（`build.spec` 的 `uac_admin=True`）：双击由系统直接提权、只起一个进程。早先是先起普通进程、Python 初始化完再 `ShellExecuteW(runas)` 重启一次，白白多付一份引导器 + 解释器冷启动。
+2. **参数配置页延迟构建**：设置页里十几个 `QLineEdit` 子类，首次写值会触发 Qt 一次性的字体/排版初始化（实测 ~0.24s），而这页默认是隐藏的第二个标签页。现在改成窗口上屏后 600ms 或第一次点开该页时才建（`ui.SettingsHost`）。
+3. **历史日志回填挪到首帧之后**：`LogStore.recent()` 最多回填 2000 条，逐条渲染进 `QTextBrowser` 在日志多时会吃掉几百毫秒，现在由 `MainWindow.defer_init()` 在 `show()` 之后执行。
+4. **小项**：`shutil`（会连带导入 bz2/lzma）改成首次运行释放配置时才导入；SVG 图标按「名称/颜色/尺寸」缓存，运行期改状态不再反复光栅化。
+
+> 想进一步缩短「双击 → 窗口出现」，可以去 Windows 安全中心把 `dist/异环自动竞拍` 目录加进 Defender 排除项——未签名 exe 每次重新打包后首次启动都要被完整扫一遍（本机实测首次 2.2s、之后 0.7s）。
 
 打包后可跑一次自检，确认 numpy / opencv / onnxruntime / OCR 模型都完好：
 

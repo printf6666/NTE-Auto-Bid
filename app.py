@@ -17,7 +17,6 @@ import json
 import logging
 import os
 import pathlib
-import shutil
 import sys
 import time
 
@@ -42,6 +41,57 @@ if not FROZEN and BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 
+def _process_start_epoch():
+    """当前进程的创建时间（epoch 秒）
+
+    用内核记录的进程创建时间做基准，比 Python 里第一次取时间更早，
+    能把 PyInstaller 引导器和解释器初始化也算进启动耗时里。
+    """
+    try:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        creation = wintypes.FILETIME()
+        exited = wintypes.FILETIME()
+        kernel = wintypes.FILETIME()
+        user = wintypes.FILETIME()
+        if kernel32.GetProcessTimes(kernel32.GetCurrentProcess(),
+                                    ctypes.byref(creation), ctypes.byref(exited),
+                                    ctypes.byref(kernel), ctypes.byref(user)):
+            ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            return ticks / 1e7 - 11644473600.0  # FILETIME(1601-01-01) → Unix 时间
+    except Exception:
+        pass
+    return time.time()
+
+
+def _arg_value(name):
+    """解析 --name=value 形式的参数"""
+    prefix = f"--{name}="
+    for arg in sys.argv[1:]:
+        if arg.startswith(prefix):
+            return arg[len(prefix):]
+    return None
+
+
+def _start_epoch():
+    """启动计时基准：提权重启时把父进程的基准时间通过 --t0= 带过来
+
+    这样界面上报的「启动耗时」包含普通进程 → 提权进程的整条链路，
+    而不是只算提权后那一段。
+    """
+    passed = _arg_value("t0")
+    if passed:
+        try:
+            return float(passed)
+        except ValueError:
+            pass
+    return _process_start_epoch()
+
+
+START_T0 = _start_epoch()
+
+
 def setup_dpi():
     """进程 DPI 感知：保证截屏、鼠标坐标与界面都是物理像素"""
     try:
@@ -61,9 +111,14 @@ def is_admin():
 
 
 def relaunch_as_admin():
-    """以管理员身份重新启动自身（游戏带 ACE 反查，不提权会被 UIPI 拦截）"""
-    args = [arg for arg in sys.argv[1:] if arg != "--no-elevate"]
-    params = " ".join(f'"{arg}"' for arg in args + ["--no-elevate"])
+    """以管理员身份重新启动自身（游戏带 ACE 反查，不提权会被 UIPI 拦截）
+
+    打包版在 build.spec 里已经内嵌 requireAdministrator 清单，双击由系统直接
+    提权，不会走到这里；这里主要给源码运行兜底。
+    """
+    args = [arg for arg in sys.argv[1:]
+            if arg != "--no-elevate" and not arg.startswith("--t0=")]
+    params = " ".join(f'"{arg}"' for arg in args + ["--no-elevate", f"--t0={START_T0:.3f}"])
     executable = sys.executable
     if FROZEN:
         # 打包后 sys.executable 就是 exe 本身，直接重启，不要再拼脚本路径
@@ -88,6 +143,7 @@ def load_config():
     if not os.path.exists(target) and FROZEN:
         bundled = os.path.join(getattr(sys, "_MEIPASS", ""), "config.json")
         if os.path.exists(bundled):
+            import shutil  # 只在首次运行时用，放这里省掉启动期的 bz2/lzma 导入
             try:
                 shutil.copyfile(bundled, target)
             except OSError:
@@ -169,9 +225,14 @@ def main():
 
     window = MainWindow(holder, control, stats)
     window.show()
-    window.log_panel.append(time.strftime("%H:%M:%S"),
-                            "[界面] 准备就绪，点击「开始任务」启动挂机" if not is_admin()
-                            else "[界面] 准备就绪（管理员权限），点击「开始任务」启动挂机")
+    # 窗口上屏之后再回填历史日志、构建参数配置页，避免拖慢首帧
+    window.defer_init()
+    elapsed = time.time() - START_T0
+    window.log_panel.append(
+        time.strftime("%H:%M:%S"),
+        f"[界面] 准备就绪（启动 {elapsed:.2f}s"
+        + ("，管理员权限" if is_admin() else "")
+        + "），点击「开始任务」启动挂机")
 
     # 工作线程由主窗口按需拉起：开始 → 新建线程；停止后线程自然退出
     class Runtime:

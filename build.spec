@@ -134,6 +134,10 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon="app.ico",
+    # 直接写进 exe 清单：双击就由系统提权，只起一个进程。
+    # 否则要先起普通进程、Python 初始化完再 ShellExecuteW(runas) 重启一次，
+    # 白白多付一份引导器 + 解释器冷启动的时间。
+    uac_admin=True,
 )
 
 coll = COLLECT(
