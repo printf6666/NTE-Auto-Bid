@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 
 from PyQt5.QtCore import QSize, Qt, pyqtSignal
-from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
+from PyQt5.QtWidgets import (QComboBox, QDoubleSpinBox, QFrame, QGridLayout,
                              QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
                              QSpinBox, QVBoxLayout, QWidget)
 
@@ -145,19 +145,11 @@ class SettingsPage(QWidget):
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
 
-        self.dry_run_box = QCheckBox("空跑模式（只识别不点击，用于验证公式与坐标）")
-        self.step_box = QCheckBox("步进模式（每次点击前等待「下一步」）")
-        for box in (self.dry_run_box, self.step_box):
-            box.setCursor(Qt.PointingHandCursor)
-            layout.addWidget(box)
-
         for widget in (self.width_field, self.height_field):
             widget.valueChanged.connect(self._commit)
         self.title_field.editingFinished.connect(self._commit)
         self.rate_combo.currentIndexChanged.connect(self._on_rate)
         self.interval_field.valueChanged.connect(self._commit)
-        self.dry_run_box.toggled.connect(self._commit)
-        self.step_box.toggled.connect(self._commit)
         return frame
 
     def _on_rate(self, *_):
@@ -178,6 +170,12 @@ class SettingsPage(QWidget):
         self.bonus_min_field = NumberField(1, 70)
         self.bonus_max_field = NumberField(5, 70)
         self.sell_threshold_field = NumberField(5120000, 130)
+        self.high_step_min_field = NumberField(462, 70)
+        self.high_step_max_field = NumberField(497, 70)
+        self.high_step_min_field.setToolTip(
+            "本局估价超过 800 万、切到高价公式后，每回合随机加价的区间下限（万）")
+        self.high_step_max_field.setToolTip(
+            "本局估价超过 800 万、切到高价公式后，每回合随机加价的区间上限（万）")
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
@@ -197,12 +195,23 @@ class SettingsPage(QWidget):
         grid.addWidget(bonus_wrap, 0, 3)
         grid.addWidget(_label("出售红键阈值"), 1, 0)
         grid.addWidget(self.sell_threshold_field, 1, 1)
+        grid.addWidget(_label("高价加价"), 1, 2)
+        high_row = QHBoxLayout()
+        high_row.setSpacing(6)
+        high_row.addWidget(self.high_step_min_field)
+        high_row.addWidget(QLabel("~"))
+        high_row.addWidget(self.high_step_max_field)
+        high_row.addWidget(QLabel("万/回合"))
+        high_row.addStretch(1)
+        high_wrap = QWidget()
+        high_wrap.setLayout(high_row)
+        grid.addWidget(high_wrap, 1, 3)
         grid.setColumnStretch(4, 1)
         layout.addLayout(grid)
 
         from bid import CONFIRM_POPUP_THRESHOLD, HIGH_THRESHOLD
         note = QLabel(
-            f"估价 > {HIGH_THRESHOLD // 10000} 万改用高价公式；"
+            f"估价 > {HIGH_THRESHOLD // 10000} 万改用高价公式（基准价 + 每回合随机加价）；"
             f"出价 > {CONFIRM_POPUP_THRESHOLD // 10000} 万自动点「继续」；"
             "最终估价 > 出售阈值 时直接出售")
         note.setProperty("role", "faint")
@@ -210,7 +219,8 @@ class SettingsPage(QWidget):
         layout.addWidget(note)
 
         for widget in (self.multiplier_field, self.bonus_min_field, self.bonus_max_field,
-                       self.sell_threshold_field):
+                       self.sell_threshold_field, self.high_step_min_field,
+                       self.high_step_max_field):
             widget.valueChanged.connect(self._commit)
         return frame
 
@@ -303,10 +313,9 @@ class SettingsPage(QWidget):
         self.bonus_min_field.set_value(bid.get("bonus_wan_min", 1))
         self.bonus_max_field.set_value(bid.get("bonus_wan_max", 5))
         self.sell_threshold_field.set_value(bid.get("sell_red_threshold", 5120000))
+        self.high_step_min_field.set_value(int(bid.get("high_step_min", 4620000)) // 10000)
+        self.high_step_max_field.set_value(int(bid.get("high_step_max", 4970000)) // 10000)
 
-        debug = config.get("debug", {})
-        self.dry_run_box.setChecked(bool(debug.get("dry_run", False)))
-        self.step_box.setChecked(bool(debug.get("step", False)))
         self._loading = False
         self.dirty_label.setText("已与 config.json 同步")
         self.dirty_label.setStyleSheet(f"color:{COLORS['text_faint']}; font-size:16px;")
@@ -329,11 +338,11 @@ class SettingsPage(QWidget):
             "bonus_wan_min": self.bonus_min_field.value(1),
             "bonus_wan_max": self.bonus_max_field.value(5),
             "sell_red_threshold": self.sell_threshold_field.value(5120000),
+            "high_step_min": self.high_step_min_field.value(462),
+            "high_step_max": self.high_step_max_field.value(497),
             "width": self.width_field.value(2560),
             "height": self.height_field.value(1600),
             "title": self.title_field.text().strip(),
-            "dry_run": self.dry_run_box.isChecked(),
-            "step": self.step_box.isChecked(),
         }
 
         def mutate(config):
@@ -346,9 +355,11 @@ class SettingsPage(QWidget):
             bid = config.setdefault("bid", {})
             for key in ("multiplier", "bonus_wan_min", "bonus_wan_max", "sell_red_threshold"):
                 bid[key] = values[key]
-            debug = config.setdefault("debug", {})
-            debug["dry_run"] = values["dry_run"]
-            debug["step"] = values["step"]
+            # 界面按「万」编辑，配置里存元；上限不得小于下限（先在万单位里比，避免二次换算）
+            wan_min = max(0, int(values["high_step_min"]))
+            wan_max = max(wan_min, int(values["high_step_max"]))
+            bid["high_step_min"] = wan_min * 10000
+            bid["high_step_max"] = wan_max * 10000
 
         self.holder.update(mutate)
         self.dirty_label.setText("参数已更新，运行中即时生效")

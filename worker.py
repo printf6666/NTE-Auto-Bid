@@ -2,7 +2,7 @@
 """工作线程：在后台跑截屏 → 场景检测 → 动作的主循环，并与界面互通
 
 和原 main.main() 的循环等价，区别只在于：
-- 等待被切成小片，随时响应「停止」与「步进」
+- 等待被切成小片，随时响应「停止」
 - 日志、状态、统计通过 Control.signals 发给界面
 - 每一步操作前检查提权，提权丢失时以友好文案结束而不是静默卡死
 """
@@ -44,8 +44,6 @@ class BotWorker(threading.Thread):
         self.log = logging.getLogger(logger_name)
         self._mode = mode or "normal"
         self._stop_event = threading.Event()
-        self._step_event = threading.Event()
-        self._step_mode = False
         self._running = False
         self._stage = ""
         self._detail = ""
@@ -67,8 +65,6 @@ class BotWorker(threading.Thread):
             "detail": self._detail,
             "cycle": self._cycle,
             "round": self._round,
-            "step_mode": self._step_mode,
-            "waiting_step": bool(self._step_mode and not self._step_event.is_set()),
         }
 
     def push_state(self):
@@ -119,7 +115,7 @@ class BotWorker(threading.Thread):
 
     # 协作式中断 --------------------------------------------------------
     def check_interrupt(self):
-        """暂停点：处理停止命令；步进模式下等待用户放行"""
+        """暂停点：处理停止命令"""
         if self._stop_event.is_set():
             raise StopRequested("已停止")
         while True:
@@ -130,60 +126,10 @@ class BotWorker(threading.Thread):
             if name in (Command.STOP, Command.STOP_TASK):
                 self._stop_event.set()
                 raise StopRequested("已停止")
-            if name == Command.STEP:
-                self._step_event.set()
-        if self._step_mode and not self._step_event.is_set():
-            self.set_stage("等待步进", self._detail or "待确认下一步")
-            while not self._stop_event.is_set():
-                command = self.control.poll(timeout=0.1)
-                if command is None:
-                    continue
-                if command[0] in (Command.STOP, Command.STOP_TASK):
-                    self._stop_event.set()
-                    raise StopRequested("已停止")
-                if command[0] == Command.STEP:
-                    self._step_event.set()
-                    break
-            if self._stop_event.is_set():
-                raise StopRequested("已停止")
-        if self._stage == "等待步进":
-            self.set_stage("运行中", self._detail)
 
-    def await_step(self, prompt):
-        """步进模式：等待界面上的「下一步」按钮（点击前调用）"""
-        if not self._step_mode or self._stop_event.is_set():
-            return
-        self._step_event.clear()
-        detail_backup = self._detail
-        self._detail = prompt
-        self.set_stage("等待步进", prompt)
-        self.control.signals.step_prompt.emit(prompt)
-        while not self._stop_event.is_set():
-            command = self.control.poll(timeout=0.1)
-            if command is None:
-                continue
-            if command[0] in (Command.STOP, Command.STOP_TASK):
-                self._stop_event.set()
-                raise StopRequested("已停止")
-            if command[0] == Command.STEP:
-                break
-        self._step_event.clear()
-        self._detail = detail_backup
-        self.set_stage("运行中", detail_backup)
-
-    def sleep(self, seconds, reason="", interruptible=True):
-        """可中断等待"""
+    def sleep(self, seconds, reason=""):
+        """可中断等待：切成 0.2 秒小片，随时响应「停止」"""
         if seconds <= 0:
-            return
-        if not interruptible:
-            end = time.monotonic() + seconds
-            while True:
-                left = end - time.monotonic()
-                if left <= 0:
-                    return
-                time.sleep(min(left, 0.2))
-                if self._stop_event.is_set():
-                    raise StopRequested("已停止")
             return
         end = time.monotonic() + seconds
         while True:
@@ -205,11 +151,9 @@ class BotWorker(threading.Thread):
         self._stage = "初始化"
         self._detail = "准备运行环境"
         self._stop_event.clear()
-        self._step_event.clear()
         reason = "已停止"
         started = False
         try:
-            self._step_mode = bool(self.config.get("debug", {}).get("step", False))
             self.push_state()
             self.log.info("正在初始化 OCR 引擎…")
             from actions import ActionRunner
@@ -230,10 +174,9 @@ class BotWorker(threading.Thread):
             self._flow = Flow(self.config, state, ocr_engine, self._runner,
                               self._capturer, control=self.control, worker=self,
                               mode=self._mode)
-            run_mode = "空跑" if self._runner.dry_run else "步进" if self._runner.step else "自动"
             flow_mode = {"normal": "普通", "giant": "巨物", "supreme": "至尊"}.get(
                 self._mode, self._mode)
-            self.log.info("异环自动竞拍已启动，模式: %s · %s模式", run_mode, flow_mode)
+            self.log.info("异环自动竞拍已启动，%s模式", flow_mode)
             started = True
             # 先把 boot 相位推给界面，避免启动等待期间阶段栏是空的
             self._cycle = state.cycle

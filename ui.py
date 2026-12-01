@@ -9,7 +9,7 @@
 │ │  采集日期                                  │ |            │
 │ │  ── 分割线 ──                              │ |            │
 │ │  运行流程面板（内嵌采集配置）              │ |            │
-│ │  [参数配置] [高级设置] [空跑] [步进]       │ |            │
+│ │  [参数配置] [高级设置]                     │ |            │
 │ └──────────────────────────────────────────┘ |            │
 │ ─── 统计：今日局数 / 今日拍下 ───              │            │
 │                              [▶ 开始任务]     │            │
@@ -24,7 +24,6 @@ from PyQt5.QtGui import QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
                              QSizePolicy, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
-from bus import Command
 from settings_page import SettingsPage
 from theme import COLORS, QSS, avatar, icon, rounded_square
 from widgets import DateField, MetaItem, Row, StatTile, divider
@@ -44,7 +43,6 @@ class SettingsHost(QWidget):
     saved = pyqtSignal()
     reset_requested = pyqtSignal()
     rate_changed = pyqtSignal(float)
-    option_toggled = pyqtSignal()
 
     def __init__(self, holder, parent=None):
         super().__init__(parent)
@@ -62,8 +60,6 @@ class SettingsHost(QWidget):
             page.saved.connect(self.saved)
             page.reset_requested.connect(self.reset_requested)
             page.rate_changed.connect(self.rate_changed)
-            page.dry_run_box.toggled.connect(lambda *_: self.option_toggled.emit())
-            page.step_box.toggled.connect(lambda *_: self.option_toggled.emit())
             self.page = page
             if self._capture is not None:
                 page.set_capture_count(*self._capture)
@@ -312,12 +308,6 @@ class TaskCard(QFrame):
         footer.addWidget(self.footer_label)
         footer.addStretch(1)
 
-        self.step_btn = QPushButton("下一步")
-        self.step_btn.setCursor(Qt.PointingHandCursor)
-        self.step_btn.setVisible(False)
-        self.step_btn.clicked.connect(lambda: self.control.send(Command.STEP))
-        footer.addWidget(self.step_btn)
-
         self.task_btn = QPushButton("开始任务")
         self.task_btn.setObjectName("Primary")
         self.task_btn.setCursor(Qt.PointingHandCursor)
@@ -359,7 +349,6 @@ class TaskCard(QFrame):
             self._restyle(self.task_btn)
             self.task_btn.setIcon(icon("play", "#ffffff", 20))
             self.footer_label.setText(stage if stage != "未启动" else "等待开始 · 点击开始任务后自动挂机")
-        self.step_btn.setVisible(running and bool(state.get("waiting_step")))
         self.meta_cycle.set_text(f"第 {self._cycle or '—'} 局")
         self.meta_round.set_text(f"第 {self._round or '—'} 回合")
 
@@ -427,12 +416,26 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(QSS)
         self._build()
         self._connect()
+        self._install_tooltips()
         # 计时器只在任务运行时走（1 秒一次），空闲时完全停掉，避免无谓唤醒
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(1000)
         self._tick_timer.timeout.connect(self._on_tick)
         self._init_log_store()
         self._sync_from_config()
+
+    def _install_tooltips(self):
+        """悬停提示改为自绘气泡：系统 QToolTip 在深色主题下是黑底黑字（见 tip.py）"""
+        from tip import TipBubble, ToolTipFilter
+        app = QApplication.instance()
+        old = getattr(app, "_tip_filter", None)
+        if old is not None:
+            app.removeEventFilter(old)
+            old.deleteLater()
+        self._tip_bubble = TipBubble(self)
+        self._tip_filter = ToolTipFilter(self._tip_bubble, self)
+        app.installEventFilter(self._tip_filter)
+        app._tip_filter = self._tip_filter
 
     def defer_init(self):
         """窗口上屏后才做的收尾工作（由 app.py 在 show() 之后调用）
@@ -546,13 +549,10 @@ class MainWindow(QMainWindow):
         signals.log.connect(self.log_panel.append)
         signals.state.connect(self.on_state)
         signals.stats.connect(self.task_card.set_stats)
-        signals.step_prompt.connect(
-            lambda text: self.task_card.footer_label.setText(f"待确认：{text}"))
         signals.finished.connect(self.on_finished)
         self.settings.saved.connect(self._on_settings_changed)
         self.settings.reset_requested.connect(self._on_reset_settings)
         self.settings.rate_changed.connect(lambda *_: None)
-        self.settings.option_toggled.connect(self._sync_from_config)
         self.log_panel.collapsed_changed.connect(self._on_log_collapsed)
 
     def _on_log_collapsed(self, collapsed):

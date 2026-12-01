@@ -41,7 +41,6 @@ class ConfigHolder:
 class Command:
     START = "start"          # 开始 / 继续
     STOP = "stop"            # 立即停止（中断当前动作）
-    STEP = "step"            # 步进模式：放行下一步
     STOP_TASK = "stop_task"  # 挂机停止：等当前动作结束，不再进入下一局
 
 
@@ -49,7 +48,6 @@ class Signals(QObject):
     log = pyqtSignal(str, str)        # (时间, 正文)
     state = pyqtSignal(dict)          # 运行状态快照
     stats = pyqtSignal(dict)          # 统计快照
-    step_prompt = pyqtSignal(str)     # 步进模式：等待用户确认
     finished = pyqtSignal(str)        # 工作线程退出原因
 
 

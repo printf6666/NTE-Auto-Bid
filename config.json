@@ -301,9 +301,5 @@
   "ocr": {
     "upscale_height": 40,
     "upscale_scale": 3
-  },
-  "debug": {
-    "dry_run": false,
-    "step": false
   }
 }

@@ -241,13 +241,6 @@ QFrame#Tile {{
     border-radius: 8px;
 }}
 QFrame#Tile:hover {{ border-color: #d3e9df; background: #fcfefd; }}
-
-QToolTip {{
-    background: #ffffff;
-    color: {COLORS['text']};
-    border: 1px solid {COLORS['border_strong']};
-    padding: 4px 8px;
-}}
 """
 
 # ---------- 线性图标（Feather 风格，24 网格）----------

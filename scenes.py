@@ -128,8 +128,6 @@ class Flow:
                 return True
             log.info("[结算] 未识别到「出售」%r（第 %d/%d 次）", text, attempt, times)
             if attempt < times:
-                if self.runner.dry_run:
-                    continue
                 if self.worker is not None:
                     self.worker.sleep(delay)
                 else:
@@ -166,8 +164,6 @@ class Flow:
                 log.info("[%s] 识别失败 %r（第 %d/%d 次）", label, text, attempt, times)
             last_image = image
             if attempt < times:
-                if self.runner.dry_run:
-                    continue
                 if self.worker is not None:
                     self.worker.sleep(delay)
                 else:
